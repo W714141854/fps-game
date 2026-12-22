@@ -2,11 +2,12 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>联机枪战原型</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
-  html,body { width:100%; height:100%; overflow:hidden; background:#87b5d9; font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#87b5d9; font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif; touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; overscroll-behavior:none; }
+  input { -webkit-user-select:text; user-select:text; }
   #game { position:fixed; inset:0; }
   #crosshair { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); color:#fff; font-size:22px; text-shadow:0 0 3px #000; pointer-events:none; z-index:5; }
   #hitmarker { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%) rotate(45deg); color:#ff4444; font-size:26px; font-weight:bold; pointer-events:none; z-index:6; opacity:0; transition:opacity .25s; }
@@ -31,6 +32,22 @@
   #playbtn:hover { background:#1976d2; }
   #status { margin-top:12px; font-size:13px; color:#888; }
   #deadmsg { position:fixed; left:50%; top:38%; transform:translate(-50%,-50%); color:#ff5252; font-size:34px; font-weight:bold; z-index:7; text-shadow:0 2px 8px #000; display:none; }
+  /* Touch controls (shown only on touch devices while playing) */
+  #touchui { display:none; }
+  body.touch.playing #touchui { display:block; }
+  #joystick { position:fixed; left:22px; bottom:26px; width:124px; height:124px; border-radius:50%; background:rgba(255,255,255,.14); border:2px solid rgba(255,255,255,.45); z-index:8; touch-action:none; }
+  #stick { position:absolute; left:50%; top:50%; width:54px; height:54px; border-radius:50%; background:rgba(255,255,255,.55); transform:translate(-50%,-50%); pointer-events:none; }
+  .tbtn { position:fixed; z-index:8; border-radius:50%; background:rgba(255,255,255,.18); border:2px solid rgba(255,255,255,.5); color:#fff; font-size:15px; display:flex; align-items:center; justify-content:center; touch-action:none; text-shadow:0 1px 3px rgba(0,0,0,.7); }
+  .tbtn:active { background:rgba(255,255,255,.4); }
+  #firebtn { right:26px; bottom:34px; width:88px; height:88px; font-size:17px; background:rgba(229,57,53,.35); border-color:rgba(255,150,150,.7); }
+  #jumpbtn { right:128px; bottom:24px; width:64px; height:64px; }
+  #lookarea { position:fixed; right:0; top:0; width:55%; height:100%; z-index:4; touch-action:none; }
+  body.touch #hud { left:50%; transform:translateX(-50%); bottom:8px; }
+  body.touch #hpbar-wrap { width:150px; }
+  body.touch #scoreboard { font-size:11px; min-width:0; padding:6px 8px; right:8px; top:8px; }
+  body.touch #killfeed { top:120px; right:8px; font-size:12px; }
+  body.touch #chat { left:8px; top:8px; bottom:auto; width:55vw; font-size:12px; }
+  body.touch #deadmsg { font-size:24px; width:90vw; text-align:center; }
 </style>
 </head>
 <body>
@@ -52,11 +69,18 @@
   <input id="chatinput" maxlength="200" placeholder="输入消息，回车发送，Esc 取消">
 </div>
 
+<div id="touchui">
+  <div id="lookarea"></div>
+  <div id="joystick"><div id="stick"></div></div>
+  <div class="tbtn" id="jumpbtn">跳跃</div>
+  <div class="tbtn" id="firebtn">开火</div>
+</div>
+
 <div id="overlay">
   <div id="panel">
     <h1>🎯 联机枪战</h1>
-    <p>WASD 移动 · 鼠标瞄准 · 左键射击<br>空格跳跃 · Shift 疾跑 · 回车聊天 · Esc 释放鼠标</p>
-    <input id="nameinput" maxlength="16" placeholder="输入你的名字">
+    <p id="howto">WASD 移动 · 鼠标瞄准 · 左键射击<br>空格跳跃 · Shift 疾跑 · 回车聊天 · Esc 释放鼠标</p>
+    <input id="nameinput" maxlength="16" placeholder="名字可不填，直接点进入游戏">
     <button id="playbtn">进入游戏</button>
     <div id="status">正在连接服务器…</div>
   </div>
@@ -352,6 +376,27 @@
   const keys = {};
   let locked = false;
   let chatting = false;
+  let isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0 || (window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  let touchPlaying = false;
+  const joy = { x: 0, y: 0, mag: 0 };
+  let touchJump = false;
+  let touchFiring = false;
+  if (isTouch) {
+    document.body.classList.add('touch');
+    document.getElementById('howto').innerHTML = '左侧摇杆移动（推满疾跑）· 右侧滑动转视角<br>按住「开火」射击 ·「跳跃」按钮跳跃<br>建议横屏游玩';
+    // Stop WeChat / mobile browser pull-to-refresh & page scroll while playing
+    document.addEventListener('touchmove', function (e) {
+      if (touchPlaying) e.preventDefault();
+    }, { passive: false });
+    document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+  document.addEventListener('touchstart', function () {
+    if (!isTouch) {
+      isTouch = true;
+      document.body.classList.add('touch');
+      if (overlay.style.display === 'none') { touchPlaying = true; document.body.classList.add('playing'); }
+    }
+  }, { passive: true });
   const overlay = document.getElementById('overlay');
   const nameinput = document.getElementById('nameinput');
   const chatinput = document.getElementById('chatinput');
@@ -362,7 +407,12 @@
     localStorage.setItem('fps-name', me.name);
     send({ type: 'name', name: me.name });
     overlay.style.display = 'none';
-    renderer.domElement.requestPointerLock();
+    if (isTouch) {
+      touchPlaying = true;
+      document.body.classList.add('playing');
+    } else {
+      renderer.domElement.requestPointerLock();
+    }
   });
   nameinput.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') document.getElementById('playbtn').click();
@@ -370,7 +420,7 @@
 
   document.addEventListener('pointerlockchange', function () {
     locked = document.pointerLockElement === renderer.domElement;
-    if (!locked && !chatting && overlay.style.display === 'none') {
+    if (!isTouch && !locked && !chatting && overlay.style.display === 'none') {
       overlay.style.display = 'flex';
       document.getElementById('playbtn').textContent = '继续游戏';
     }
@@ -416,8 +466,8 @@
   }
 
   let lastShotAt = 0;
-  document.addEventListener('mousedown', function (e) {
-    if (!locked || !me.alive || e.button !== 0) return;
+  function tryShoot() {
+    if (!me.alive) return;
     const now = performance.now();
     if (now - lastShotAt < 160) return;
     lastShotAt = now;
@@ -425,7 +475,87 @@
     camera.getWorldDirection(dir);
     send({ type: 'shoot', dir: { x: dir.x, y: dir.y, z: dir.z } });
     gun.position.z = -0.44; // recoil kick, eased back in loop
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (!locked || e.button !== 0) return;
+    tryShoot();
   });
+
+  // ---------- Touch controls ----------
+  {
+    const joystickEl = document.getElementById('joystick');
+    const stickEl = document.getElementById('stick');
+    const lookEl = document.getElementById('lookarea');
+    const fireEl = document.getElementById('firebtn');
+    const jumpEl = document.getElementById('jumpbtn');
+    let joyId = null, lookId = null, lastLX = 0, lastLY = 0;
+
+    function joyMove(t) {
+      const r = joystickEl.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      let dx = t.clientX - cx, dy = t.clientY - cy;
+      const max = r.width / 2 - 8;
+      const d = Math.hypot(dx, dy);
+      if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+      stickEl.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
+      joy.x = dx / max; joy.y = dy / max;
+      joy.mag = Math.min(1, d / max);
+      if (joy.mag < 0.12) { joy.x = 0; joy.y = 0; joy.mag = 0; }
+    }
+    function joyReset() {
+      joyId = null; joy.x = 0; joy.y = 0; joy.mag = 0;
+      stickEl.style.transform = 'translate(-50%,-50%)';
+    }
+    joystickEl.addEventListener('touchstart', function (e) {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      joyId = t.identifier; joyMove(t);
+    }, { passive: false });
+    joystickEl.addEventListener('touchmove', function (e) {
+      e.preventDefault();
+      for (const t of e.changedTouches) if (t.identifier === joyId) joyMove(t);
+    }, { passive: false });
+    const joyEnd = function (e) {
+      for (const t of e.changedTouches) if (t.identifier === joyId) joyReset();
+    };
+    joystickEl.addEventListener('touchend', joyEnd);
+    joystickEl.addEventListener('touchcancel', joyEnd);
+
+    lookEl.addEventListener('touchstart', function (e) {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      lookId = t.identifier; lastLX = t.clientX; lastLY = t.clientY;
+    }, { passive: false });
+    lookEl.addEventListener('touchmove', function (e) {
+      e.preventDefault();
+      for (const t of e.changedTouches) {
+        if (t.identifier !== lookId) continue;
+        me.yaw -= (t.clientX - lastLX) * 0.0045;
+        me.pitch -= (t.clientY - lastLY) * 0.0045;
+        me.pitch = Math.max(-1.45, Math.min(1.45, me.pitch));
+        lastLX = t.clientX; lastLY = t.clientY;
+      }
+    }, { passive: false });
+    const lookEnd = function (e) {
+      for (const t of e.changedTouches) if (t.identifier === lookId) lookId = null;
+    };
+    lookEl.addEventListener('touchend', lookEnd);
+    lookEl.addEventListener('touchcancel', lookEnd);
+
+    fireEl.addEventListener('touchstart', function (e) {
+      e.preventDefault(); touchFiring = true; tryShoot();
+    }, { passive: false });
+    const fireEnd = function (e) { e.preventDefault(); touchFiring = false; };
+    fireEl.addEventListener('touchend', fireEnd, { passive: false });
+    fireEl.addEventListener('touchcancel', fireEnd, { passive: false });
+
+    jumpEl.addEventListener('touchstart', function (e) {
+      e.preventDefault(); touchJump = true;
+    }, { passive: false });
+    const jumpEnd = function (e) { e.preventDefault(); touchJump = false; };
+    jumpEl.addEventListener('touchend', jumpEnd, { passive: false });
+    jumpEl.addEventListener('touchcancel', jumpEnd, { passive: false });
+  }
 
   // ---------- Movement & collision ----------
   function collide() {
@@ -467,22 +597,28 @@
     const dt = Math.min(0.05, (now - prevTime) / 1000);
     prevTime = now;
 
-    if (locked && me.alive) {
-      const speed = (keys.ShiftLeft || keys.ShiftRight) ? 9 : 5.5;
+    if ((locked || touchPlaying) && me.alive) {
+      const sprint = keys.ShiftLeft || keys.ShiftRight || joy.mag > 0.92;
+      const speed = sprint ? 9 : 5.5;
       const sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
       let vx = 0, vz = 0;
       if (keys.KeyW) { vx -= sin; vz -= cos; }
       if (keys.KeyS) { vx += sin; vz += cos; }
       if (keys.KeyA) { vx -= cos; vz += sin; }
       if (keys.KeyD) { vx += cos; vz -= sin; }
+      // Joystick: up (joy.y<0) = forward, right (joy.x>0) = strafe right
+      vx += -sin * -joy.y + cos * joy.x;
+      vz += -cos * -joy.y - sin * joy.x;
       const len = Math.hypot(vx, vz);
       if (len > 0) {
-        me.x += (vx / len) * speed * dt;
-        me.z += (vz / len) * speed * dt;
+        const scale = Math.min(1, len) / len;
+        me.x += vx * scale * speed * dt;
+        me.z += vz * scale * speed * dt;
       }
+      if (touchFiring) tryShoot();
       // Gravity / jump
       const g = groundHeight();
-      if (keys.Space && me.y <= g + 0.01) me.vy = 6.2;
+      if ((keys.Space || touchJump) && me.y <= g + 0.01) me.vy = 6.2;
       me.vy -= 18 * dt;
       me.y += me.vy * dt;
       if (me.y < g) { me.y = g; me.vy = 0; }

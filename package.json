@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.17.0"},"description":"Simple multiplayer FPS web game prototype (Node.js + WebSocket + Three.js)","engines":{"node":">=18"},"main":"server.js","name":"fps-game","scripts":{"start":"node server.js"},"version":"1.0.0"}

@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>联机枪战原型</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#87b5d9; font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
+  #game { position:fixed; inset:0; }
+  #crosshair { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); color:#fff; font-size:22px; text-shadow:0 0 3px #000; pointer-events:none; z-index:5; }
+  #hitmarker { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%) rotate(45deg); color:#ff4444; font-size:26px; font-weight:bold; pointer-events:none; z-index:6; opacity:0; transition:opacity .25s; }
+  #hud { position:fixed; left:16px; bottom:16px; color:#fff; z-index:5; text-shadow:0 1px 3px rgba(0,0,0,.7); }
+  #hpbar-wrap { width:220px; height:16px; background:rgba(0,0,0,.45); border:1px solid rgba(255,255,255,.6); border-radius:4px; overflow:hidden; }
+  #hpbar { height:100%; width:100%; background:#4caf50; transition:width .15s; }
+  #hptext { font-size:15px; margin-top:4px; }
+  #scoreboard { position:fixed; right:16px; top:16px; color:#fff; background:rgba(0,0,0,.4); border-radius:8px; padding:10px 14px; z-index:5; font-size:14px; min-width:170px; }
+  #scoreboard h3 { font-size:14px; margin-bottom:6px; }
+  #scoreboard .me { color:#ffd54f; }
+  #killfeed { position:fixed; right:16px; top:210px; color:#fff; z-index:5; font-size:14px; text-align:right; text-shadow:0 1px 3px rgba(0,0,0,.8); }
+  #chat { position:fixed; left:16px; bottom:90px; width:340px; max-width:80vw; z-index:5; color:#fff; font-size:14px; text-shadow:0 1px 3px rgba(0,0,0,.8); }
+  #chatlog { max-height:130px; overflow:hidden; margin-bottom:6px; }
+  #chatinput { width:100%; padding:7px 10px; border:none; border-radius:6px; background:rgba(0,0,0,.45); color:#fff; outline:none; display:none; }
+  #chatinput::placeholder { color:rgba(255,255,255,.7); }
+  #overlay { position:fixed; inset:0; background:rgba(10,20,35,.72); z-index:10; display:flex; align-items:center; justify-content:center; }
+  #panel { background:#fff; border-radius:14px; padding:30px 36px; text-align:center; max-width:92vw; box-shadow:0 12px 40px rgba(0,0,0,.4); }
+  #panel h1 { font-size:26px; margin-bottom:8px; color:#16324f; }
+  #panel p { color:#555; font-size:14px; line-height:1.7; margin-bottom:16px; }
+  #nameinput { width:100%; padding:10px 12px; font-size:16px; border:1px solid #ccc; border-radius:8px; margin-bottom:14px; text-align:center; }
+  #playbtn { width:100%; padding:12px; font-size:17px; border:none; border-radius:8px; background:#1e88e5; color:#fff; cursor:pointer; }
+  #playbtn:hover { background:#1976d2; }
+  #status { margin-top:12px; font-size:13px; color:#888; }
+  #deadmsg { position:fixed; left:50%; top:38%; transform:translate(-50%,-50%); color:#ff5252; font-size:34px; font-weight:bold; z-index:7; text-shadow:0 2px 8px #000; display:none; }
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="crosshair">+</div>
+<div id="hitmarker">+</div>
+<div id="deadmsg">你被击杀了，等待重生…</div>
+
+<div id="hud">
+  <div id="hpbar-wrap"><div id="hpbar"></div></div>
+  <div id="hptext">HP 100</div>
+</div>
+
+<div id="scoreboard"><h3>计分板</h3><div id="scores">连接中…</div></div>
+<div id="killfeed"></div>
+
+<div id="chat">
+  <div id="chatlog"></div>
+  <input id="chatinput" maxlength="200" placeholder="输入消息，回车发送，Esc 取消">
+</div>
+
+<div id="overlay">
+  <div id="panel">
+    <h1>🎯 联机枪战</h1>
+    <p>WASD 移动 · 鼠标瞄准 · 左键射击<br>空格跳跃 · Shift 疾跑 · 回车聊天 · Esc 释放鼠标</p>
+    <input id="nameinput" maxlength="16" placeholder="输入你的名字">
+    <button id="playbtn">进入游戏</button>
+    <div id="status">正在连接服务器…</div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ---------- Three.js scene ----------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87b5d9);
+  scene.fog = new THREE.Fog(0x87b5d9, 60, 140);
+
+  const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 300);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  document.getElementById('game').appendChild(renderer.domElement);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x446644, 0.95));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+  sun.position.set(30, 50, 20);
+  scene.add(sun);
+
+  // Ground with grid texture feel
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(120, 120),
+    new THREE.MeshLambertMaterial({ color: 0x5d8a4a })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+  const grid = new THREE.GridHelper(56, 28, 0xffffff, 0xffffff);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.18;
+  grid.position.y = 0.02;
+  scene.add(grid);
+
+  // Perimeter walls
+  const wallMat = new THREE.MeshLambertMaterial({ color: 0x8d9db6 });
+  function addWall(x, z, w, d) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), wallMat);
+    m.position.set(x, 2, z);
+    scene.add(m);
+  }
+  addWall(0, -29, 60, 1); addWall(0, 29, 60, 1);
+  addWall(-29, 0, 1, 60); addWall(29, 0, 1, 60);
+
+  let boxes = [];
+  const boxColors = [0xc98a4b, 0xb87355, 0xa8a29e, 0x7d8590];
+  function buildBoxes(list) {
+    boxes = list;
+    list.forEach(function (b, i) {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(b.w, b.h, b.d),
+        new THREE.MeshLambertMaterial({ color: boxColors[i % boxColors.length] })
+      );
+      m.position.set(b.x, b.h / 2, b.z);
+      scene.add(m);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(m.geometry),
+        new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.35 })
+      );
+      edges.position.copy(m.position);
+      scene.add(edges);
+    });
+  }
+
+  // Simple gun view-model
+  const gun = new THREE.Group();
+  const gunBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.07, 0.11, 0.55),
+    new THREE.MeshLambertMaterial({ color: 0x22262b })
+  );
+  const gunBarrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.022, 0.022, 0.3, 8),
+    new THREE.MeshLambertMaterial({ color: 0x111417 })
+  );
+  gunBarrel.rotation.x = Math.PI / 2;
+  gunBarrel.position.set(0, 0.035, -0.4);
+  gun.add(gunBody, gunBarrel);
+  gun.position.set(0.24, -0.22, -0.5);
+  camera.add(gun);
+  scene.add(camera);
+
+  // ---------- Player state ----------
+  let myId = null;
+  let arena = 28;
+  const me = { x: 0, y: 0, z: 24, vy: 0, yaw: Math.PI, pitch: 0, hp: 100, alive: true, name: '' };
+  const remotes = new Map(); // id -> {group, label, data, tx,ty,tz,tyaw}
+
+  function makeLabel(text) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256; canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 6;
+    ctx.fillStyle = '#fff';
+    ctx.fillText(text, 128, 42);
+    const tex = new THREE.CanvasTexture(canvas);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    sprite.scale.set(2.2, 0.55, 1);
+    sprite.position.y = 2.25;
+    return sprite;
+  }
+
+  function createRemote(p) {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshLambertMaterial({ color: p.color });
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.38, 0.95, 4, 10), mat);
+    body.position.y = 0.92;
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.27, 14, 12),
+      new THREE.MeshLambertMaterial({ color: 0xf2c89b })
+    );
+    head.position.y = 1.68;
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.4, 0.13, 0.1),
+      new THREE.MeshLambertMaterial({ color: 0x1a1d21 })
+    );
+    visor.position.set(0, 1.72, -0.24);
+    const gunMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.1, 0.6),
+      new THREE.MeshLambertMaterial({ color: 0x22262b })
+    );
+    gunMesh.position.set(0.3, 1.25, -0.35);
+    // HP bar (two thin boxes, scaled by hp)
+    const hpBg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 0.1, 0.02),
+      new THREE.MeshBasicMaterial({ color: 0x222222 })
+    );
+    hpBg.position.y = 2.02;
+    const hpFg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.86, 0.07, 0.03),
+      new THREE.MeshBasicMaterial({ color: 0x4caf50 })
+    );
+    hpFg.position.y = 2.02;
+    const label = makeLabel(p.name);
+    group.add(body, head, visor, gunMesh, hpBg, hpFg, label);
+    group.position.set(p.x, p.y, p.z);
+    scene.add(group);
+    return { group: group, label: label, hpFg: hpFg, data: p, tx: p.x, ty: p.y, tz: p.z, tyaw: p.yaw };
+  }
+
+  function removeRemote(id) {
+    const r = remotes.get(id);
+    if (r) { scene.remove(r.group); remotes.delete(id); }
+  }
+
+  function upsertRemote(p) {
+    if (p.id === myId) return;
+    let r = remotes.get(p.id);
+    if (!r) { r = createRemote(p); remotes.set(p.id, r); }
+    if (r.data.name !== p.name) {
+      const label = makeLabel(p.name);
+      r.group.remove(r.label);
+      r.label = label;
+      r.group.add(label);
+    }
+    r.data = p;
+    r.tx = p.x; r.ty = p.y; r.tz = p.z; r.tyaw = p.yaw;
+    r.group.visible = p.alive;
+    const ratio = Math.max(0, p.hp) / 100;
+    r.hpFg.scale.x = Math.max(0.001, ratio);
+    r.hpFg.material.color.setHex(ratio > 0.35 ? 0x4caf50 : 0xe53935);
+  }
+
+  // ---------- HUD ----------
+  const hpbar = document.getElementById('hpbar');
+  const hptext = document.getElementById('hptext');
+  const scoresEl = document.getElementById('scores');
+  const killfeed = document.getElementById('killfeed');
+  const chatlog = document.getElementById('chatlog');
+  const deadmsg = document.getElementById('deadmsg');
+  let allPlayers = [];
+
+  function refreshHud() {
+    hpbar.style.width = Math.max(0, me.hp) + '%';
+    hpbar.style.background = me.hp > 35 ? '#4caf50' : '#e53935';
+    hptext.textContent = 'HP ' + Math.max(0, Math.ceil(me.hp)) + (me.alive ? '' : '（已阵亡）');
+    const sorted = allPlayers.slice().sort(function (a, b) { return b.kills - a.kills; });
+    scoresEl.innerHTML = sorted.map(function (p) {
+      const cls = p.id === myId ? ' class="me"' : '';
+      return '<div' + cls + '>' + escapeHtml(p.name) + ' — 击杀 ' + p.kills + ' / 阵亡 ' + p.deaths + '</div>';
+    }).join('') || '暂无玩家';
+  }
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function addKillfeed(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    killfeed.appendChild(div);
+    setTimeout(function () { div.remove(); }, 5000);
+    while (killfeed.children.length > 5) killfeed.firstChild.remove();
+  }
+  function addChat(name, text) {
+    const div = document.createElement('div');
+    div.innerHTML = '<b>' + escapeHtml(name) + '：</b>' + escapeHtml(text);
+    chatlog.appendChild(div);
+    while (chatlog.children.length > 8) chatlog.firstChild.remove();
+  }
+
+  // ---------- Networking ----------
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host);
+  const statusEl = document.getElementById('status');
+
+  ws.onopen = function () { statusEl.textContent = '已连接服务器，输入名字进入游戏'; };
+  ws.onclose = function () { statusEl.textContent = '与服务器断开连接，请刷新页面'; };
+  ws.onerror = function () { statusEl.textContent = '连接出错，请刷新页面'; };
+
+  ws.onmessage = function (ev) {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'welcome') {
+      myId = msg.id;
+      arena = msg.arena || 28;
+      buildBoxes(msg.boxes || []);
+      allPlayers = msg.players;
+      const self = msg.players.find(function (p) { return p.id === myId; });
+      if (self) { me.x = self.x; me.z = self.z; me.hp = self.hp; }
+      msg.players.forEach(upsertRemote);
+      refreshHud();
+    } else if (msg.type === 'join') {
+      upsertRemote(msg.player);
+      if (msg.player.id !== myId) addChat('系统', msg.player.name + ' 加入了游戏');
+    } else if (msg.type === 'leave') {
+      removeRemote(msg.id);
+    } else if (msg.type === 'state') {
+      allPlayers = msg.players;
+      msg.players.forEach(function (p) {
+        if (p.id === myId) {
+          me.hp = p.hp;
+          if (p.alive !== me.alive) {
+            me.alive = p.alive;
+            deadmsg.style.display = p.alive ? 'none' : 'block';
+          }
+        } else {
+          upsertRemote(p);
+        }
+      });
+      refreshHud();
+    } else if (msg.type === 'shot') {
+      drawTracer(msg.from, msg.to, msg.id === myId);
+    } else if (msg.type === 'hit') {
+      const hm = document.getElementById('hitmarker');
+      hm.style.opacity = '1';
+      setTimeout(function () { hm.style.opacity = '0'; }, 120);
+    } else if (msg.type === 'kill') {
+      addKillfeed(msg.killerName + ' 击杀了 ' + msg.victimName);
+      if (msg.victimId === myId) {
+        me.alive = false; me.hp = 0;
+        deadmsg.style.display = 'block';
+        refreshHud();
+      }
+    } else if (msg.type === 'respawn') {
+      if (msg.player.id === myId) {
+        me.x = msg.player.x; me.z = msg.player.z; me.y = 0; me.vy = 0;
+        me.hp = msg.player.hp; me.alive = true;
+        deadmsg.style.display = 'none';
+        refreshHud();
+      } else {
+        upsertRemote(msg.player);
+      }
+    } else if (msg.type === 'chat') {
+      addChat(msg.name, msg.text);
+    }
+  };
+
+  function send(obj) {
+    if (ws.readyState === 1) ws.send(JSON.stringify(obj));
+  }
+
+  // Tracers
+  const tracers = [];
+  function drawTracer(from, to, mine) {
+    const geo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(from.x, from.y, from.z),
+      new THREE.Vector3(to.x, to.y, to.z),
+    ]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+      color: mine ? 0xffe082 : 0xff8a65, transparent: true, opacity: 0.9,
+    }));
+    scene.add(line);
+    tracers.push({ line: line, until: performance.now() + 90 });
+  }
+
+  // ---------- Input ----------
+  const keys = {};
+  let locked = false;
+  let chatting = false;
+  const overlay = document.getElementById('overlay');
+  const nameinput = document.getElementById('nameinput');
+  const chatinput = document.getElementById('chatinput');
+  nameinput.value = localStorage.getItem('fps-name') || '';
+
+  document.getElementById('playbtn').addEventListener('click', function () {
+    me.name = nameinput.value.trim() || ('Player' + (myId || ''));
+    localStorage.setItem('fps-name', me.name);
+    send({ type: 'name', name: me.name });
+    overlay.style.display = 'none';
+    renderer.domElement.requestPointerLock();
+  });
+  nameinput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') document.getElementById('playbtn').click();
+  });
+
+  document.addEventListener('pointerlockchange', function () {
+    locked = document.pointerLockElement === renderer.domElement;
+    if (!locked && !chatting && overlay.style.display === 'none') {
+      overlay.style.display = 'flex';
+      document.getElementById('playbtn').textContent = '继续游戏';
+    }
+  });
+
+  document.addEventListener('mousemove', function (e) {
+    if (!locked) return;
+    me.yaw -= e.movementX * 0.0022;
+    me.pitch -= e.movementY * 0.0022;
+    me.pitch = Math.max(-1.45, Math.min(1.45, me.pitch));
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (chatting) return;
+    keys[e.code] = true;
+    if (e.code === 'Enter' && locked) {
+      chatting = true;
+      document.exitPointerLock();
+      chatinput.style.display = 'block';
+      chatinput.focus();
+    }
+    if (e.code === 'Space') e.preventDefault();
+  });
+  document.addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+  chatinput.addEventListener('keydown', function (e) {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      const text = chatinput.value.trim();
+      if (text) send({ type: 'chat', text: text });
+      chatinput.value = '';
+      endChat();
+    } else if (e.key === 'Escape') {
+      chatinput.value = '';
+      endChat();
+    }
+  });
+  function endChat() {
+    chatting = false;
+    chatinput.style.display = 'none';
+    chatinput.blur();
+    renderer.domElement.requestPointerLock();
+  }
+
+  let lastShotAt = 0;
+  document.addEventListener('mousedown', function (e) {
+    if (!locked || !me.alive || e.button !== 0) return;
+    const now = performance.now();
+    if (now - lastShotAt < 160) return;
+    lastShotAt = now;
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    send({ type: 'shoot', dir: { x: dir.x, y: dir.y, z: dir.z } });
+    gun.position.z = -0.44; // recoil kick, eased back in loop
+  });
+
+  // ---------- Movement & collision ----------
+  function collide() {
+    me.x = Math.max(-arena, Math.min(arena, me.x));
+    me.z = Math.max(-arena, Math.min(arena, me.z));
+    const r = 0.45;
+    for (const b of boxes) {
+      if (me.y > b.h - 0.3) continue; // standing on top / jumping over low cover
+      const minX = b.x - b.w / 2 - r, maxX = b.x + b.w / 2 + r;
+      const minZ = b.z - b.d / 2 - r, maxZ = b.z + b.d / 2 + r;
+      if (me.x > minX && me.x < maxX && me.z > minZ && me.z < maxZ) {
+        const pushL = me.x - minX, pushR = maxX - me.x;
+        const pushB = me.z - minZ, pushF = maxZ - me.z;
+        const m = Math.min(pushL, pushR, pushB, pushF);
+        if (m === pushL) me.x = minX;
+        else if (m === pushR) me.x = maxX;
+        else if (m === pushB) me.z = minZ;
+        else me.z = maxZ;
+      }
+    }
+  }
+
+  function groundHeight() {
+    let g = 0;
+    for (const b of boxes) {
+      if (Math.abs(me.x - b.x) <= b.w / 2 && Math.abs(me.z - b.z) <= b.d / 2) {
+        g = Math.max(g, b.h);
+      }
+    }
+    return g;
+  }
+
+  let lastMoveSent = 0;
+  let prevTime = performance.now();
+
+  function loop() {
+    requestAnimationFrame(loop);
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - prevTime) / 1000);
+    prevTime = now;
+
+    if (locked && me.alive) {
+      const speed = (keys.ShiftLeft || keys.ShiftRight) ? 9 : 5.5;
+      const sin = Math.sin(me.yaw), cos = Math.cos(me.yaw);
+      let vx = 0, vz = 0;
+      if (keys.KeyW) { vx -= sin; vz -= cos; }
+      if (keys.KeyS) { vx += sin; vz += cos; }
+      if (keys.KeyA) { vx -= cos; vz += sin; }
+      if (keys.KeyD) { vx += cos; vz -= sin; }
+      const len = Math.hypot(vx, vz);
+      if (len > 0) {
+        me.x += (vx / len) * speed * dt;
+        me.z += (vz / len) * speed * dt;
+      }
+      // Gravity / jump
+      const g = groundHeight();
+      if (keys.Space && me.y <= g + 0.01) me.vy = 6.2;
+      me.vy -= 18 * dt;
+      me.y += me.vy * dt;
+      if (me.y < g) { me.y = g; me.vy = 0; }
+      collide();
+
+      if (now - lastMoveSent > 50) {
+        lastMoveSent = now;
+        send({ type: 'move', x: me.x, y: me.y, z: me.z, yaw: me.yaw });
+      }
+    }
+
+    camera.position.set(me.x, me.y + 1.62, me.z);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y = me.yaw;
+    camera.rotation.x = me.pitch;
+    gun.position.z += (-0.5 - gun.position.z) * 0.25;
+
+    // Interpolate remote players toward server positions
+    remotes.forEach(function (r) {
+      const k = Math.min(1, dt * 14);
+      r.group.position.x += (r.tx - r.group.position.x) * k;
+      r.group.position.y += (r.ty - r.group.position.y) * k;
+      r.group.position.z += (r.tz - r.group.position.z) * k;
+      let dy = r.tyaw - r.group.rotation.y;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      r.group.rotation.y += dy * k;
+    });
+
+    // Fade tracers
+    for (let i = tracers.length - 1; i >= 0; i--) {
+      if (now > tracers[i].until) {
+        scene.remove(tracers[i].line);
+        tracers.splice(i, 1);
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+  loop();
+
+  addEventListener('resize', function () {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+})();
+</script>
+</body>
+</html>
